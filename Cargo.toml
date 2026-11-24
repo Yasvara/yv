@@ -1,0 +1,21 @@
+[package]
+name = "yv-cli"
+version = "0.1.0"
+edition = "2024"
+description = "Fast zero-dependency Rust CLI unifying Android/AOSP ROM building, overlayfs deployment, ELF64 DT_NEEDED & bootloop safety guards, and Copy-on-Write in-OS dynamic kernel flashing"
+license = "Apache-2.0"
+repository = "https://github.com/Yasvara/yv"
+homepage = "https://github.com/Yasvara/yv"
+readme = "README.md"
+keywords = ["android", "aosp", "rom", "kernel", "adb"]
+categories = ["command-line-utilities", "development-tools"]
+
+[[bin]]
+name = "yv"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
