@@ -4,6 +4,7 @@ mod elf;
 mod extras;
 mod installer;
 mod lp_cow;
+mod ota;
 mod resolver;
 mod util;
 
@@ -46,6 +47,9 @@ COMMANDS:
 
   props   list [SUBSTR] | drop <SUBSTR> [--yes]
           Inspect or drop entries in /data/property/persistent_properties (protobuf)
+
+  ota     inspect | index | plan | push [flags] <ota.zip|payload.bin>
+          Yasvara Pasang 7-Layer Hyper-Flash live CoW OTA tools (0 recovery, 0 VAB merge)
 
   lp-selftest <1MiB_super_meta.bin>
           Verify byte-exact AOSP liblp v10.x roundtrip + CoW extent allocation + lpdump
@@ -268,6 +272,11 @@ fn main() {
             let (d, s, rem) = strip_global_flags(&rest, global_dev, global_ser);
             let ws = Workspace::detect(d.as_deref(), s.as_deref());
             extras::cmd_props(&ws, &rem)
+        }
+        "ota" => {
+            let (d, s, rem) = strip_global_flags(&rest, global_dev, global_ser);
+            let ws = Workspace::detect(d.as_deref(), s.as_deref());
+            ota::cmd_ota(&ws, &rem)
         }
         "lp-selftest" => {
             let (d, s, rem) = strip_global_flags(&rest, global_dev, global_ser);
