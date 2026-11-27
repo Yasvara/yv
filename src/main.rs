@@ -3,6 +3,7 @@ mod cleaner;
 mod elf;
 mod extras;
 mod installer;
+mod kernel_pkg;
 mod lp_cow;
 mod ota;
 mod resolver;
@@ -24,7 +25,7 @@ COMMANDS:
   build   [onyx|grus] [user|userdebug|eng] [gms|vanilla] [clean] [-q|-v] [targets...]
           Soong/Ninja mka build (systemd-run MemoryHigh cgroup + OOM -j/2 retry),
           standalone `kbuild` / `extmod` bypass w/ `kawal port build-diag`,
-          aliases: `auto`, `kernel`, `sepolicy`, `props`, `<part>/...`
+          aliases: `auto`, `integrity`, `kernel`, `sepolicy`, `props`, `<part>/...`
 
   install [flags] <targets...|kernel|auto|--last|--recent [MIN]|--rm <path>>
           16-core SHA-256 diff + overlayfs pusher with pre-push completeness guards
@@ -50,6 +51,10 @@ COMMANDS:
 
   ota     inspect | index | plan | push [flags] <ota.zip|payload.bin>
           Yasvara Pasang 7-Layer Hyper-Flash live CoW OTA tools (0 recovery, 0 VAB merge)
+
+  kernel  package | flash | info   [--no-build] [--zip pkg.zip] [--no-reboot] [--dry-run]
+          Drago kernel packages: signed AOSP partial payload (no AnyKernel), installed live
+          by Pasang on the inactive slot (~40 MB push, untouched partitions carried over)
 
   lp-selftest <1MiB_super_meta.bin>
           Verify byte-exact AOSP liblp v10.x roundtrip + CoW extent allocation + lpdump
@@ -277,6 +282,11 @@ fn main() {
             let (d, s, rem) = strip_global_flags(&rest, global_dev, global_ser);
             let ws = Workspace::detect(d.as_deref(), s.as_deref());
             ota::cmd_ota(&ws, &rem)
+        }
+        "kernel" => {
+            let (d, s, rem) = strip_global_flags(&rest, global_dev, global_ser);
+            let ws = Workspace::detect(d.as_deref(), s.as_deref());
+            kernel_pkg::cmd_kernel(&ws, &rem)
         }
         "lp-selftest" => {
             let (d, s, rem) = strip_global_flags(&rest, global_dev, global_ser);

@@ -36,10 +36,60 @@ pub fn alias_module(a: &str) -> &str {
     match a {
         "framework" => "framework-minus-apex",
         "libart" | "libart-runtime" => "com.android.art",
+        "libc" | "libm" | "libdl" | "linker" | "linker64" | "bionic" | "libyasvara_integrity_bionic" => {
+            "com.android.runtime"
+        }
+        "rkpdapp" | "rkpd" => "com.android.rkpd",
         "sepolicy" | "selinux" => "selinux_policy",
         "build.prop" => "props",
         other => other,
     }
+}
+
+/// Expands high-level aliases and shared library/APEX/framework targets into all installable
+/// modules that MUST stay coherent when building or installing.
+pub fn expand_alias_modules(ws: &Workspace, a: &str) -> Vec<String> {
+    match a {
+        "integrity"
+        | "attestation"
+        | "libyasvara_integrity_core"
+        | "libyasvara_integrity_core_nostd"
+        | "yasvara_integrity_codegen"
+        | "yasvara_integrity_contract_java"
+        | "yasvara_integrity_bionic_h" => vec![
+            "com.android.runtime".into(),
+            "keystore2".into(),
+            "libyasvara_integrity_jni".into(),
+            "framework-minus-apex".into(),
+            "services".into(),
+            "Laras".into(),
+            "com.android.rkpd".into(),
+        ],
+        "libyasvara_integrity_attest" => vec!["keystore2".into(), "libyasvara_integrity_jni".into()],
+        "services" | "services.core" => {
+            let mut v = vec!["services".into()];
+            if ws.tree.join("vendor/yasvara/integrity/Android.bp").is_file() {
+                v.push("libyasvara_integrity_jni".into());
+            }
+            v
+        }
+        _ => vec![alias_module(a).to_string()],
+    }
+}
+
+/// If a built output path is a symlink into `/apex/<name>/...` (e.g. `/system/lib64/libc.so ->
+/// /apex/com.android.runtime/lib64/bionic/libc.so`), returns `<name>` so the owning APEX is built.
+fn apex_owner_of_symlink(out: &Path, rel: &str) -> Option<String> {
+    let local = out.join(rel);
+    let md = fs::symlink_metadata(&local).ok()?;
+    if !md.file_type().is_symlink() {
+        return None;
+    }
+    let tgt = fs::read_link(&local).ok()?;
+    let ts = tgt.to_string_lossy();
+    let rest = ts.strip_prefix("/apex/")?;
+    let apex = rest.split('/').next()?;
+    if !apex.is_empty() { Some(apex.to_string()) } else { None }
 }
 
 #[derive(Debug, Clone)]
@@ -272,24 +322,24 @@ pub fn prop_build_targets(ws: &Workspace) -> Vec<String> {
     targets
 }
 
-/// Expand module/alias arguments into deduplicated `mka` targets (replaces `installs.py --build-targets`).
+/// Expand module/alias arguments into deduplicated `mka` targets, automatically adding
+/// required APEX owners, `dex_bootjars` for bootclasspath jars, dual `.vendor` libraries,
+/// and integrity stack companions so partial builds are always coherent and boot-safe.
 pub fn expand_build_targets(ws: &Workspace, raw_args: &[String]) -> Vec<String> {
     let out = ws.out_dir();
     let prefix = ws.out_prefix();
-    let canon: Vec<String> = raw_args
-        .iter()
-        .map(|a| {
-            if a.contains('/') {
-                a.clone()
-            } else {
-                alias_module(a).to_string()
-            }
-        })
-        .collect();
+    let mut canon: Vec<String> = Vec::new();
+    for a in raw_args {
+        if a.contains('/') {
+            canon.push(a.clone());
+        } else {
+            canon.extend(expand_alias_modules(ws, a));
+        }
+    }
 
     let mut query: Vec<String> = Vec::new();
     for a in &canon {
-        if !a.contains('/') && a != "selinux_policy" && a != "props" {
+        if !a.contains('/') && a != "selinux_policy" && a != "props" && a != "dex_bootjars" {
             query.push(a.clone());
             if !a.ends_with(".vendor") {
                 query.push(format!("{a}.vendor"));
@@ -312,6 +362,19 @@ pub fn expand_build_targets(ws: &Workspace, raw_args: &[String]) -> Vec<String> 
         }
     };
 
+    let get_rels = |name: &str| -> Vec<String> {
+        if let Some(v) = soong.get(name) {
+            return v.clone();
+        }
+        mi.get(name)
+            .map(|v| {
+                v.iter()
+                    .filter_map(|p| p.strip_prefix(&prefix).map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
     for a in &canon {
         if a.contains('/') {
             let rel = a.trim_start_matches('/');
@@ -329,6 +392,9 @@ pub fn expand_build_targets(ws: &Workspace, raw_args: &[String]) -> Vec<String> 
                 }
             } else if partition_of(rel).is_some() {
                 add(format!("{prefix}{rel}"));
+                if let Some(apex) = apex_owner_of_symlink(&out, rel) {
+                    add(apex);
+                }
             }
             continue;
         }
@@ -339,21 +405,24 @@ pub fn expand_build_targets(ws: &Workspace, raw_args: &[String]) -> Vec<String> 
             continue;
         }
         add(a.clone());
+
+        // Any bootclasspath JAR requires `dex_bootjars` so boot-*.art/oat/vdex stay CRC-coherent.
+        if BOOT_IMAGE_JARS.iter().any(|&(_, m)| m == a.as_str()) {
+            add("dex_bootjars".to_string());
+        }
+
+        let rels = get_rels(a);
+        // Generic APEX owner detection: if this module only installs symlinks into /apex/<name>/,
+        // automatically build the owning APEX so the actual binary/library is repackaged.
+        for r in &rels {
+            if let Some(apex) = apex_owner_of_symlink(&out, r) {
+                add(apex);
+            }
+        }
+
         if !a.ends_with(".vendor") {
             let vmod = format!("{a}.vendor");
-            let get_rels = |name: &str| -> Vec<String> {
-                if let Some(v) = soong.get(name) {
-                    return v.clone();
-                }
-                mi.get(name)
-                    .map(|v| {
-                        v.iter()
-                            .filter_map(|p| p.strip_prefix(&prefix).map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            };
-            if is_system_so(&get_rels(a)) && is_vendor_so(&get_rels(&vmod)) {
+            if is_system_so(&rels) && is_vendor_so(&get_rels(&vmod)) {
                 add(vmod);
             }
         }
@@ -438,14 +507,18 @@ pub fn auto_detect_targets(ws: &Workspace) -> Vec<String> {
     let scan_repos: Vec<String> = vec![
         dev_repo,
         ven_repo.clone(),
+        "bionic".into(),
+        "system/security".into(),
         "hardware/qcom-caf/sm8750/display".into(),
         "hardware/qcom-caf/sm8750/display/core".into(),
         "hardware/qcom-caf/sm8750/display/hal".into(),
         "hardware/qcom-caf/sm8750/display/intf".into(),
         "hardware/xiaomi".into(),
         "vendor/yasvara".into(),
+        "packages/apps/Laras".into(),
         "packages/apps/Pentas".into(),
         "packages/apps/Settings".into(),
+        "packages/modules/RemoteKeyProvisioning".into(),
         "frameworks/base".into(),
         "frameworks/native".into(),
     ];
@@ -488,15 +561,86 @@ pub fn auto_detect_targets(ws: &Workspace) -> Vec<String> {
 
     for (repo_rel, paths) in per_repo {
         for path in paths {
+            // Skip pure host/unit test edits and build-system docs so `auto` targets stay focused.
+            if path.starts_with("tests/") || path.contains("/tests/") || path.ends_with(".md") {
+                continue;
+            }
             if path.contains("sepolicy/") || path.starts_with("sepolicy/") {
                 add("sepolicy".into());
-            } else if path.starts_with("properties/") && path.ends_with(".prop") {
+                continue;
+            }
+            if path.starts_with("properties/") && path.ends_with(".prop") {
                 add("props".into());
-            } else if path.starts_with("rootdir/etc/") && path.ends_with(".rc") {
+                continue;
+            }
+            if path.starts_with("rootdir/etc/") && path.ends_with(".rc") {
                 if let Some(bn) = Path::new(&path).file_name().and_then(|s| s.to_str()) {
                     add(bn.to_string());
                 }
-            } else if repo_rel == ven_repo && path.starts_with("proprietary/") {
+                continue;
+            }
+
+            // Explicit high-precision mappings for core AOSP/Yasvara repos whose Android.bp files
+            // contain internal helper modules (filegroups/defaults/aidl) before the installable target.
+            match repo_rel.as_str() {
+                "bionic" => {
+                    add("com.android.runtime".into());
+                    continue;
+                }
+                "system/security" if path.starts_with("keystore2/") => {
+                    add("keystore2".into());
+                    continue;
+                }
+                "packages/apps/Laras" => {
+                    add("Laras".into());
+                    continue;
+                }
+                "packages/modules/RemoteKeyProvisioning" => {
+                    add("com.android.rkpd".into());
+                    continue;
+                }
+                "frameworks/base" => {
+                    if path.starts_with("services/") {
+                        add("services".into());
+                        continue;
+                    }
+                    if path.starts_with("core/") || path.starts_with("keystore/") || path.starts_with("libs/") {
+                        add("framework-minus-apex".into());
+                        if path.ends_with(".aidl") {
+                            add("services".into());
+                            if path.contains("yasvara") {
+                                add("Laras".into());
+                            }
+                        }
+                        continue;
+                    }
+                }
+                "vendor/yasvara" => {
+                    if path.starts_with("integrity/") {
+                        if path.starts_with("integrity/crates/integrity-bionic/") {
+                            add("com.android.runtime".into());
+                        } else if path.starts_with("integrity/crates/integrity-attest/") {
+                            add("keystore2".into());
+                            add("libyasvara_integrity_jni".into());
+                        } else if path.starts_with("integrity/crates/integrity-jni/") {
+                            add("libyasvara_integrity_jni".into());
+                        } else {
+                            // integrity-core / integrity-codegen / Android.bp feeds all layers.
+                            for t in expand_alias_modules(ws, "integrity") {
+                                add(t);
+                            }
+                        }
+                        continue;
+                    }
+                    if path.starts_with("spoof/") {
+                        add("props".into());
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+
+            if repo_rel == ven_repo && path.starts_with("proprietary/") {
                 let rel = &path["proprietary/".len()..];
                 let map = vbp.get_or_insert_with(|| vendor_bp_map(ws));
                 if let Some(m) = map.get(rel) {
@@ -505,7 +649,7 @@ pub fn auto_detect_targets(ws: &Workspace) -> Vec<String> {
                     add(rel.to_string());
                 }
             } else if [
-                ".c", ".cc", ".cpp", ".h", ".hpp", ".rs", ".java", ".kt", ".xml", ".bp",
+                ".c", ".cc", ".cpp", ".h", ".hpp", ".rs", ".java", ".kt", ".aidl", ".xml", ".bp",
             ]
             .iter()
             .any(|ext| path.ends_with(ext))
@@ -562,16 +706,25 @@ fn walk_files(root: &Path) -> Vec<PathBuf> {
 pub fn resolve_plan(ws: &Workspace, raw_args: &[String], recent_mins: Option<f64>) -> ResolvePlan {
     let out = ws.out_dir();
     let prefix = ws.out_prefix();
-    let args: Vec<String> = raw_args
-        .iter()
-        .map(|a| {
-            if a.contains('/') {
-                a.clone()
-            } else {
-                alias_module(a).to_string()
+    let mut args: Vec<String> = Vec::new();
+    let mut seen_args: HashSet<String> = HashSet::new();
+    for a in raw_args {
+        if a == "dex_bootjars" {
+            // Boot image companions are automatically resolved by framework-minus-apex.
+            continue;
+        }
+        if a.contains('/') {
+            if seen_args.insert(a.clone()) {
+                args.push(a.clone());
             }
-        })
-        .collect();
+        } else {
+            for exp in expand_alias_modules(ws, a) {
+                if seen_args.insert(exp.clone()) {
+                    args.push(exp);
+                }
+            }
+        }
+    }
 
     let mut query_mods = Vec::new();
     for a in &args {
@@ -1523,5 +1676,13 @@ service vendor.bar /vendor/bin/bar
         assert_eq!(inst.len(), 2);
         assert!(inst[0].ends_with("SystemUI.apk"));
         assert!(inst[1].ends_with("SystemUI.odex"));
+    }
+
+    #[test]
+    fn test_apex_and_integrity_aliases() {
+        assert_eq!(alias_module("libc"), "com.android.runtime");
+        assert_eq!(alias_module("linker"), "com.android.runtime");
+        assert_eq!(alias_module("rkpdapp"), "com.android.rkpd");
+        assert_eq!(alias_module("framework"), "framework-minus-apex");
     }
 }

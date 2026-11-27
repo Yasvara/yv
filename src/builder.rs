@@ -591,38 +591,59 @@ pub fn cmd_build(ws_in: &Workspace, args: &[String], full_reexec_argv: &[String]
         }
     }
 
-    let prefix = ws.out_prefix();
+    let mut expand_inputs: Vec<String> = Vec::new();
     for a in &raw_targets {
         match a.as_str() {
             "kernel" | "sepolicy" | "selinux" | "props" | "build.prop" => {}
-            _ => {
-                let stripped = a.trim_start_matches('/');
-                if partition_of(stripped).is_some() && a.contains('/') {
-                    targets.push(format!("{prefix}{stripped}"));
-                } else {
-                    targets.push(a.clone());
-                }
-            }
+            _ => expand_inputs.push(a.clone()),
+        }
+    }
+    let mut seen_targets: std::collections::HashSet<String> = targets.iter().cloned().collect();
+    let mut push_target = |t: String| {
+        if seen_targets.insert(t.clone()) {
+            targets.push(t);
+        }
+    };
+    if !expand_inputs.is_empty() {
+        let expanded = resolver::expand_build_targets(&ws, &expand_inputs);
+        let input_set: std::collections::HashSet<&str> =
+            expand_inputs.iter().map(|s| s.as_str()).collect();
+        let added: Vec<&str> = expanded
+            .iter()
+            .filter(|t| !input_set.contains(t.as_str()))
+            .map(|s| s.as_str())
+            .collect();
+        if !added.is_empty() {
+            println!(
+                "{}[expand] auto-added required targets: {}{}",
+                c_cyan(),
+                added.join(" "),
+                c_nc()
+            );
+        }
+        for t in expanded {
+            push_target(t);
         }
     }
     if kernel_targets {
         match device.as_str() {
             "grus" => {
-                targets.push("bootimage".into());
-                targets.push("dtboimage".into());
+                push_target("bootimage".into());
+                push_target("dtboimage".into());
             }
             _ => {
                 for t in ["bootimage", "dtboimage", "vendorbootimage", "vendor_dlkmimage", "system_dlkmimage"] {
-                    targets.push(t.into());
+                    push_target(t.into());
                 }
             }
         }
     }
     if props_targets {
         for t in resolver::prop_build_targets(&ws) {
-            targets.push(t);
+            push_target(t);
         }
     }
+    drop(push_target);
     if targets.is_empty() {
         targets.push("bacon".into());
     }
