@@ -71,7 +71,7 @@ fn is_sparse_image(path: &Path) -> bool {
     f.read_exact(&mut hdr).is_ok() && u32::from_le_bytes(hdr) == SPARSE_HEADER_MAGIC
 }
 
-fn ensure_raw_image(ws: &Workspace, path: &Path, tmp_dir: &Path) -> Result<PathBuf, String> {
+pub(crate) fn ensure_raw_image(ws: &Workspace, path: &Path, tmp_dir: &Path) -> Result<PathBuf, String> {
     if !is_sparse_image(path) {
         return Ok(path.to_path_buf());
     }

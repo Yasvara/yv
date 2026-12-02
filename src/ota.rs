@@ -33,8 +33,11 @@ USAGE:
       (stages in Internal Storage `/sdcard/Yasvara/OTA/<file>`, auto-deleted after install;
       0 recovery, 0 fastbootd, 0 post-boot VAB merge!).
       Flags:
-        --clean-overlay   Wipe /mnt/scratch/overlay & drop scratch on target slot after commit (dev)
-        --keep-overlay    Keep existing /mnt/scratch/overlay intact (default)
+        (default)         New slot boots without the scratch overlay; the old slot keeps it.
+                          A partial payload (kernel) keeps it and clears only the
+                          upperdirs of the partitions it rewrites
+        --clean-overlay   Also wipe the live /mnt/scratch/overlay upperdirs after commit
+        --keep-overlay    Carry scratch overlay into the new slot (only if built for the new build)
         --keep-zip        Keep the pushed OTA ZIP in /sdcard/Yasvara/OTA after install
         --fast-verify     Skip full readback SHA-256 on userdebug
         --allow-dev-key   Accept dev/unsigned payload (userdebug)
@@ -408,6 +411,7 @@ fn cmd_plan(old_path: &Path, new_path: &Path) -> i32 {
 
 fn cmd_push(ws: &Workspace, args: &[String]) -> i32 {
     let mut clean_overlay = false;
+    let mut keep_overlay = false;
     let mut keep_zip = false;
     let mut fast_verify = false;
     let mut allow_dev_key = false;
@@ -419,7 +423,7 @@ fn cmd_push(ws: &Workspace, args: &[String]) -> i32 {
     for a in args {
         match a.as_str() {
             "--clean-overlay" => clean_overlay = true,
-            "--keep-overlay" => clean_overlay = false,
+            "--keep-overlay" => keep_overlay = true,
             "--keep-zip" => keep_zip = true,
             "--fast-verify" => fast_verify = true,
             "--allow-dev-key" => allow_dev_key = true,
@@ -494,6 +498,9 @@ fn cmd_push(ws: &Workspace, args: &[String]) -> i32 {
     let mut flags = Vec::new();
     if clean_overlay {
         flags.push("--clean-overlay");
+    }
+    if keep_overlay {
+        flags.push("--keep-overlay");
     }
     if fast_verify {
         flags.push("--fast-verify");

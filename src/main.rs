@@ -7,6 +7,7 @@ mod kernel_pkg;
 mod lp_cow;
 mod ota;
 mod resolver;
+mod sdk;
 mod util;
 
 use std::env;
@@ -55,6 +56,9 @@ COMMANDS:
   kernel  package | flash | info   [--no-build] [--zip pkg.zip] [--no-reboot] [--dry-run]
           Drago kernel packages: signed AOSP partial payload (no AnyKernel), installed live
           by Pasang on the inactive slot (~40 MB push, untouched partitions carried over)
+
+  sdk     export | publish [--build] [--tag <tag>] [--repo <owner/name>] [--out <dir>]
+          Export & publish yasvara-app-sdk (stubs, AARs, AIDL, arm64 JNI) for standalone Gradle CI
 
   lp-selftest <1MiB_super_meta.bin>
           Verify byte-exact AOSP liblp v10.x roundtrip + CoW extent allocation + lpdump
@@ -287,6 +291,11 @@ fn main() {
             let (d, s, rem) = strip_global_flags(&rest, global_dev, global_ser);
             let ws = Workspace::detect(d.as_deref(), s.as_deref());
             kernel_pkg::cmd_kernel(&ws, &rem)
+        }
+        "sdk" => {
+            let (d, s, rem) = strip_global_flags(&rest, global_dev, global_ser);
+            let ws = Workspace::detect(d.as_deref(), s.as_deref());
+            sdk::cmd_sdk(&ws, &rem)
         }
         "lp-selftest" => {
             let (d, s, rem) = strip_global_flags(&rest, global_dev, global_ser);
